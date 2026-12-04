@@ -3,8 +3,17 @@
 // The camera is fully stopped when you turn it off (so the camera light goes
 // out). The microphone stays open but silent while muted, so unmuting is
 // instant, the same way most video-call apps work.
+//
+// The mic level is measured on a private copy of the mic that stays on while
+// you're muted. Nobody else gets it; it only drives the mic test in the lobby
+// and the "you're muted" hint when you start talking while muted.
 
 import { watchLevel } from './audio.js';
+
+/** Loudness (RMS) above which we count it as talking. */
+const SPEAKING_RMS = 0.018;
+/** Talking while muted for about this long shows the "you're muted" hint. */
+const MUTED_SPEECH_MS = 1200;
 
 const VIDEO_CONSTRAINTS = {
   width: { ideal: 640 },
@@ -44,10 +53,13 @@ export class LocalMedia {
     this.camOn = false;
     this.deviceIds = { audioinput: devices.audioinput || '', videoinput: devices.videoinput || '' };
     this.errors = { audio: null, video: null };
-    this.level = 0;
+    this.level = 0; // 0 while muted
+    this.rawLevel = 0; // measured even while muted
     this.speaking = false;
     this.listeners = new Set();
     this.stopLevel = null;
+    this.levelTrack = null;
+    this.mutedLoudMs = 0;
     this.speakingSince = 0;
     this.quietSince = 0;
   }
@@ -130,7 +142,7 @@ export class LocalMedia {
     if (!track) return;
     if (kind === 'audio') {
       this.audioTrack?.stop();
-      this.stopLevel?.();
+      this.stopWatching();
       this.audioTrack = track;
       this.errors.audio = null;
       track.enabled = this.micOn;
@@ -155,7 +167,7 @@ export class LocalMedia {
       this.emit({ type: 'track', kind, track: null });
     }
     if (kind === 'audio' && this.audioTrack === track) {
-      this.stopLevel?.();
+      this.stopWatching();
       this.audioTrack = null;
       this.micOn = false;
       this.emit({ type: 'track', kind, track: null });
@@ -165,16 +177,28 @@ export class LocalMedia {
 
   watchSpeaking() {
     try {
-      this.stopLevel = watchLevel(this.audioTrack, (rms) => this.updateLevel(rms));
+      this.levelTrack = this.audioTrack.clone();
+      this.levelTrack.enabled = true;
+      this.stopLevel = watchLevel(this.levelTrack, (rms) => this.updateLevel(rms));
     } catch {
-      this.stopLevel = null;
+      this.stopWatching();
     }
   }
 
+  stopWatching() {
+    this.stopLevel?.();
+    this.stopLevel = null;
+    this.levelTrack?.stop();
+    this.levelTrack = null;
+    this.rawLevel = 0;
+    this.level = 0;
+  }
+
   updateLevel(rms) {
+    this.rawLevel = rms;
     this.level = this.micOn ? rms : 0;
     const now = performance.now();
-    const loud = this.level > 0.018;
+    const loud = this.level > SPEAKING_RMS;
     if (loud) {
       this.quietSince = 0;
       if (!this.speakingSince) this.speakingSince = now;
@@ -189,7 +213,17 @@ export class LocalMedia {
       this.speaking = speaking;
       this.emit({ type: 'speaking', speaking });
     }
-    this.emit({ type: 'level', level: this.level });
+
+    // Talking while muted? Pauses between words count against it, so a
+    // cough or a door doesn't trigger it, but a sentence does.
+    if (!this.micOn && this.audioTrack && rms > SPEAKING_RMS * 1.5) this.mutedLoudMs += 100;
+    else this.mutedLoudMs = Math.max(0, this.mutedLoudMs - 50);
+    if (this.mutedLoudMs >= MUTED_SPEECH_MS) {
+      this.mutedLoudMs = 0;
+      this.emit({ type: 'muted-speech' });
+    }
+
+    this.emit({ type: 'level', level: this.level, raw: rms });
   }
 
   /** Turn the microphone on or off. Returns the new state. */
@@ -261,7 +295,7 @@ export class LocalMedia {
   }
 
   stop() {
-    this.stopLevel?.();
+    this.stopWatching();
     this.audioTrack?.stop();
     this.videoTrack?.stop();
     this.audioTrack = null;

@@ -5,6 +5,10 @@
 // joined later ever sends an offer. Each connection gets one audio and one
 // video slot up front; turning the camera or mic on or off just swaps the
 // track in that slot, which needs no renegotiation.
+//
+// Browsers on different networks often can't reach each other directly.
+// Then the connection only works through a TURN relay, which the server
+// hands out with the other ICE servers (see server/ice.js).
 
 const KINDS = ['audio', 'video'];
 const VIDEO_MAX_BITRATE = 450_000;
@@ -13,13 +17,15 @@ export class Mesh {
   /**
    * @param {object} options
    * @param {RTCIceServer[]} options.iceServers
+   * @param {RTCIceTransportPolicy} [options.iceTransportPolicy] 'relay' forces everything through TURN
    * @param {(to: string, data: object) => void} options.sendSignal
    * @param {(kind: 'audio'|'video') => MediaStreamTrack|null} options.getTrack
    * @param {(peerId: string, stream: MediaStream) => void} options.onStream
    * @param {(peerId: string, state: string) => void} options.onState
    */
-  constructor({ iceServers, sendSignal, getTrack, onStream, onState }) {
+  constructor({ iceServers, iceTransportPolicy = 'all', sendSignal, getTrack, onStream, onState }) {
     this.iceServers = iceServers;
+    this.iceTransportPolicy = iceTransportPolicy;
     this.sendSignal = sendSignal;
     this.getTrack = getTrack;
     this.onStream = onStream;
@@ -33,12 +39,13 @@ export class Mesh {
     const existing = this.peers.get(peerId);
     if (existing) return existing;
 
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers, iceTransportPolicy: this.iceTransportPolicy });
     const peer = {
       id: peerId,
       pc,
       initiator,
       senders: {},
+      receivers: {},
       pendingCandidates: [],
       stream: new MediaStream(),
       queue: Promise.resolve(),
@@ -78,6 +85,7 @@ export class Mesh {
       for (const kind of KINDS) {
         const transceiver = pc.addTransceiver(kind, { direction: 'sendrecv' });
         peer.senders[kind] = transceiver.sender;
+        peer.receivers[kind] = transceiver.receiver;
         await transceiver.sender.replaceTrack(this.getTrack(kind));
       }
     }
@@ -116,6 +124,7 @@ export class Mesh {
         const kind = transceiver.receiver.track.kind;
         if (peer.senders[kind]) continue;
         peer.senders[kind] = transceiver.sender;
+        peer.receivers[kind] = transceiver.receiver;
         transceiver.direction = 'sendrecv';
         await transceiver.sender.replaceTrack(this.getTrack(kind));
       }
@@ -164,6 +173,65 @@ export class Mesh {
     } catch {
       // Not supported everywhere; the browser's own limits apply instead.
     }
+  }
+
+  /** Use new STUN/TURN servers (TURN logins expire) for new and existing connections. */
+  setIceServers(iceServers) {
+    if (!Array.isArray(iceServers)) return;
+    this.iceServers = iceServers;
+    for (const peer of this.peers.values()) {
+      try {
+        peer.pc.setConfiguration({ ...peer.pc.getConfiguration(), iceServers });
+      } catch {
+        // Applies to the next connection instead.
+      }
+    }
+  }
+
+  /**
+   * How loud someone is right now, from the level the sender's browser puts
+   * in every audio packet: 0 (silence) to 1 (as loud as possible), or null
+   * if this browser can't tell.
+   */
+  audioLevel(peerId) {
+    const receiver = this.peers.get(peerId)?.receivers.audio;
+    if (!receiver?.getSynchronizationSources) return null;
+    const sources = receiver.getSynchronizationSources();
+    if (sources.length === 0) return 0; // no sound arriving
+    const level = sources[0].audioLevel;
+    return typeof level === 'number' ? level : null;
+  }
+
+  /**
+   * How the connection to someone runs.
+   * route: 'direct' | 'relay' | null (not connected), rttMs: round trip in ms.
+   */
+  async routeInfo(peerId) {
+    const peer = this.peers.get(peerId);
+    if (!peer) return null;
+    const info = { state: peer.pc.connectionState, route: null, rttMs: null, protocol: null };
+    try {
+      const stats = await peer.pc.getStats();
+      let pair = null;
+      stats.forEach((report) => {
+        if (report.type === 'transport' && report.selectedCandidatePairId) pair = stats.get(report.selectedCandidatePairId) ?? pair;
+      });
+      if (!pair) {
+        stats.forEach((report) => {
+          if (report.type === 'candidate-pair' && (report.selected || (report.nominated && report.state === 'succeeded'))) pair ??= report;
+        });
+      }
+      if (pair) {
+        const local = stats.get(pair.localCandidateId);
+        const remote = stats.get(pair.remoteCandidateId);
+        info.route = local?.candidateType === 'relay' || remote?.candidateType === 'relay' ? 'relay' : 'direct';
+        info.protocol = local?.relayProtocol || local?.protocol || null;
+        if (typeof pair.currentRoundTripTime === 'number') info.rttMs = Math.round(pair.currentRoundTripTime * 1000);
+      }
+    } catch {
+      // Stats are optional.
+    }
+    return info;
   }
 
   /** Swap the camera or mic track on every connection. */

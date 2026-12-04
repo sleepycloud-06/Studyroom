@@ -16,7 +16,8 @@ export function resumeAudio() {
   if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
 }
 
-for (const type of ['pointerdown', 'keydown']) {
+// iOS only unlocks audio on some of these, so listen to all of them.
+for (const type of ['pointerdown', 'keydown', 'click', 'touchend']) {
   window.addEventListener(type, resumeAudio, { capture: true });
 }
 

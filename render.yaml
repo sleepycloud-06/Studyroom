@@ -10,3 +10,9 @@ services:
     envVars:
       - key: NODE_VERSION
         value: "22"
+      # Video relay for people on different networks (see README, "TURN").
+      # Render asks for these when you create the Blueprint; you can also add them later.
+      - key: CLOUDFLARE_TURN_KEY_ID
+        sync: false
+      - key: CLOUDFLARE_TURN_API_TOKEN
+        sync: false

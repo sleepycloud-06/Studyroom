@@ -1,17 +1,22 @@
 // The study room itself: connects to the server, shows everyone's video,
 // and wires up the timer, controls, chat and focus tools.
 
+import { resumeAudio } from './audio.js';
 import { FocusTracker, initProgressPanel } from './focus.js';
 import { locale, onLangChange, t, tList, tn } from './i18n.js';
 import { icon } from './icons.js';
+import { closeNetCheck, openNetCheck } from './netcheck.js';
 import { initSoundPanel, initTasks } from './panels.js';
 import { pendingTotal } from './points.js';
 import { Mesh } from './rtc.js';
 import { chime } from './sounds.js';
 import { loadProfile, loadProgress, saveProfile } from './store.js';
-import { $, $$, confetti, el, formatClock, notify, setAvatar, showView, toast } from './ui.js';
+import { $, $$, bump, confetti, el, formatClock, notify, setAvatar, showView, toast } from './ui.js';
+import { VoiceMeter } from './voice.js';
 
 const STATUS_EMOJI = { focusing: '🎯', break: '☕', brb: '🚶' };
+/** After this long without a video connection, offer the connection check. */
+const CONNECT_HELP_MS = 15_000;
 const isBreak = (phase) => phase === 'shortBreak' || phase === 'longBreak';
 
 const DEFAULT_TIMER = {
@@ -56,6 +61,12 @@ export class StudyRoom {
     this.tiles = new Map();
     this.streams = new Map();
     this.peerStates = new Map();
+    this.peerSince = new Map(); // when we started (re)trying to connect to someone
+    this.connectHelpOffered = false;
+    this.lastMutedHint = 0;
+    this.mutedHintPhase = null;
+    this.iceTimer = null;
+    this.levelTimer = null;
 
     this.timer = DEFAULT_TIMER;
     this.timerEndsAt = 0;
@@ -96,6 +107,7 @@ export class StudyRoom {
     this.minuteMs = ack.config.minuteMs;
     this.mesh = new Mesh({
       iceServers: ack.config.iceServers,
+      iceTransportPolicy: ack.config.iceTransportPolicy,
       sendSignal: (to, data) => this.socket.emit('signal', { to, data }),
       getTrack: (kind) => (kind === 'audio' ? this.media.audioTrack : this.media.videoTrack),
       onStream: (id, stream) => {
@@ -103,11 +115,7 @@ export class StudyRoom {
         const p = this.participants.get(id);
         if (p) this.renderTile(p);
       },
-      onState: (id, state) => {
-        this.peerStates.set(id, state);
-        const p = this.participants.get(id);
-        if (p) this.renderTile(p);
-      },
+      onState: (id, state) => this.onPeerState(id, state),
     });
 
     this.ac = new AbortController();
@@ -119,6 +127,7 @@ export class StudyRoom {
     this.focus = new FocusTracker({ getState: () => this.focusState(), minuteMs: this.minuteMs });
     this.focus.start();
     this.clock = setInterval(() => this.renderClock(), 250);
+    this.levelTimer = setInterval(() => this.updateLevels(), 100);
   }
 
   requestJoin() {
@@ -158,11 +167,16 @@ export class StudyRoom {
   /** Reset the room from the server's snapshot (first join and after reconnecting). */
   applyJoin(ack) {
     this.selfId = ack.selfId;
+    this.config = ack.config;
     this.mesh.closeAll();
+    this.mesh.iceTransportPolicy = ack.config.iceTransportPolicy ?? 'all';
+    this.mesh.setIceServers(ack.config.iceServers);
+    this.scheduleIceRefresh(ack.config.iceRefreshMs);
     for (const id of [...this.tiles.keys()]) this.removeTile(id);
     this.participants.clear();
     this.streams.clear();
     this.peerStates.clear();
+    this.peerSince.clear();
 
     for (const p of ack.participants) this.participants.set(p.id, { ...p });
     for (const p of this.participants.values()) this.renderTile(p);
@@ -258,6 +272,7 @@ export class StudyRoom {
     this.mesh?.remove(id);
     this.streams.delete(id);
     this.peerStates.delete(id);
+    this.peerSince.delete(id);
     this.removeTile(id);
     this.addSystemChat(t('room.left', { name: p.name }));
     this.updatePeopleCount();
@@ -280,8 +295,87 @@ export class StudyRoom {
     }
     this.streams.clear();
     this.peerStates.clear();
+    this.peerSince.clear();
     this.updatePeopleCount();
     this.layout();
+  }
+
+  /** A video connection changed state: 'connecting', 'connected', 'failed', ... */
+  onPeerState(id, state) {
+    if (this.left) return;
+    this.peerStates.set(id, state);
+    if (state === 'connected') {
+      this.peerSince.delete(id);
+    } else if (!this.peerSince.has(id)) {
+      this.peerSince.set(id, performance.now());
+      // Check back later: still not connected means it probably never will.
+      setTimeout(() => this.checkSlowPeer(id), CONNECT_HELP_MS + 50);
+    }
+    if (state === 'failed') this.offerConnectHelp(id);
+    const p = this.participants.get(id);
+    if (p) this.renderTile(p);
+  }
+
+  isSlow(id) {
+    const state = this.peerStates.get(id);
+    if (state === 'connected') return false;
+    if (state === 'failed') return true;
+    const since = this.peerSince.get(id);
+    return since !== undefined && performance.now() - since >= CONNECT_HELP_MS;
+  }
+
+  checkSlowPeer(id) {
+    const p = this.participants.get(id);
+    if (this.left || !p || !this.isSlow(id)) return;
+    this.renderTile(p);
+    this.offerConnectHelp(id);
+  }
+
+  /** Once per visit, explain why someone's video doesn't come through. */
+  offerConnectHelp(id) {
+    if (this.connectHelpOffered || this.left) return;
+    const p = this.participants.get(id);
+    if (!p) return;
+    this.connectHelpOffered = true;
+    toast(t('room.connectToast', { name: p.name }), {
+      timeout: 15_000,
+      action: { label: t('room.check'), onClick: () => this.openNetCheck() },
+    });
+  }
+
+  openNetCheck() {
+    openNetCheck({
+      getIceServers: () => this.config?.iceServers ?? [],
+      isServerConnected: () => Boolean(this.socket?.connected),
+      getPeers: () =>
+        [...this.participants.values()]
+          .filter((p) => p.id !== this.selfId)
+          .map((p) => ({ id: p.id, name: p.name, state: this.peerStates.get(p.id) ?? 'new', slow: this.isSlow(p.id) })),
+      routeInfo: async (id) => this.mesh?.routeInfo(id) ?? null,
+    });
+  }
+
+  /** TURN logins expire after a few hours; get new ones before that. */
+  scheduleIceRefresh(ms) {
+    clearTimeout(this.iceTimer);
+    this.iceTimer = ms && !this.left ? setTimeout(() => this.refreshIce(), ms) : null;
+  }
+
+  refreshIce() {
+    if (this.left) return;
+    if (!this.socket?.connected) {
+      this.scheduleIceRefresh(60_000);
+      return;
+    }
+    this.socket.timeout(10_000).emit('ice-servers', {}, (error, res) => {
+      if (error || !res?.ok) {
+        this.scheduleIceRefresh(60_000);
+        return;
+      }
+      this.config = { ...this.config, iceServers: res.iceServers };
+      this.mesh?.setIceServers(res.iceServers);
+      this.scheduleIceRefresh(res.iceRefreshMs);
+    });
   }
 
   updatePeopleCount() {
@@ -298,6 +392,7 @@ export class StudyRoom {
     tile = {
       node,
       video: $('video', node),
+      audio: $('audio', node),
       avatar: $('.avatar', node),
       status: $('.tile-status', node),
       name: $('.tile-name', node),
@@ -305,7 +400,10 @@ export class StudyRoom {
       goal: $('.tile-goal', node),
       notice: $('.tile-notice', node),
       brbText: $('.tile-brb-text', node),
-      trackCount: 0,
+      noticeMode: null,
+      meter: new VoiceMeter(),
+      speaking: false,
+      level: 0,
     };
     const isSelf = p.id === this.selfId;
     if (isSelf) {
@@ -324,6 +422,7 @@ export class StudyRoom {
     const tile = this.tiles.get(id);
     if (!tile) return;
     tile.video.srcObject = null;
+    tile.audio.srcObject = null;
     tile.node.remove();
     this.tiles.delete(id);
   }
@@ -341,7 +440,6 @@ export class StudyRoom {
     const isSelf = p.id === this.selfId;
     tile.node.classList.toggle('cam-off', !p.camOn);
     tile.node.classList.toggle('brb', p.status === 'brb');
-    tile.node.classList.toggle('speaking', Boolean(p.speaking && p.micOn));
     tile.status.textContent = `${STATUS_EMOJI[p.status] ?? ''} ${t(`status.${p.status}`)}`;
     tile.name.textContent = isSelf ? t('room.you', { name: p.name }) : p.name;
     tile.mic.className = `tile-mic${p.micOn ? '' : ' off'}`;
@@ -352,31 +450,84 @@ export class StudyRoom {
     setAvatar(tile.avatar, p.name);
 
     if (!isSelf) {
-      const state = this.peerStates.get(p.id);
-      tile.notice.textContent = state === 'connected' ? '' : state === 'failed' ? t('room.connectFailed') : t('room.connecting');
+      this.renderNotice(tile, p.id);
+      // Video and sound play in separate elements: a muted video may always
+      // start on its own, so a browser that blocks sound can't also hide the video.
       const stream = this.streams.get(p.id);
-      const count = stream ? stream.getTracks().length : 0;
-      if (stream && (tile.video.srcObject !== stream || tile.trackCount !== count)) {
-        tile.video.srcObject = stream;
-        tile.trackCount = count;
-        tile.video.play().catch((error) => this.handlePlayError(error));
-      }
+      this.attach(tile.video, stream?.getVideoTracks()[0] ?? null);
+      this.attach(tile.audio, stream?.getAudioTracks()[0] ?? null);
     }
   }
 
-  handlePlayError(error) {
-    if (error?.name !== 'NotAllowedError' || this.soundPrompted) return;
-    this.soundPrompted = true;
-    toast(t('room.enableSound'), {
-      timeout: 15_000,
-      action: {
-        label: '🔊',
-        onClick: () => {
-          this.soundPrompted = false;
-          for (const tile of this.tiles.values()) tile.video.play().catch(() => {});
-        },
-      },
-    });
+  renderNotice(tile, id) {
+    const state = this.peerStates.get(id);
+    const mode = state === 'connected' ? 'none' : this.isSlow(id) ? 'help' : 'connecting';
+    if (tile.noticeMode !== mode) {
+      tile.noticeMode = mode;
+      tile.notice.replaceChildren();
+      if (mode === 'help') {
+        tile.notice.append(el('button', { type: 'button', className: 'tile-help', onclick: () => this.openNetCheck() }));
+      }
+    }
+    if (mode === 'help') tile.notice.firstChild.textContent = t('room.connectHelp');
+    else if (mode === 'connecting') tile.notice.textContent = t('room.connecting');
+  }
+
+  /** Show one remote track in a media element (or nothing). */
+  attach(element, track) {
+    const current = element.srcObject?.getTracks()[0] ?? null;
+    if (current === track) return;
+    element.srcObject = track ? new MediaStream([track]) : null;
+    if (track) element.play().catch((error) => this.onPlayBlocked(error));
+  }
+
+  onPlayBlocked(error) {
+    if (error?.name === 'NotAllowedError') $('#sound-banner').hidden = false;
+  }
+
+  /** The person clicked "Turn on sound": try every audio element again. */
+  async enableSound() {
+    resumeAudio();
+    const playing = [...this.tiles.values()].filter((tile) => tile.audio.srcObject).map((tile) => tile.audio.play());
+    const results = await Promise.allSettled(playing);
+    if (results.every((result) => result.status === 'fulfilled')) $('#sound-banner').hidden = true;
+  }
+
+  /**
+   * Light up the frame of whoever is talking, about ten times a second.
+   * Other people's loudness comes from their audio packets (so it works even
+   * before their own browser reports "speaking"); yours from your mic.
+   */
+  updateLevels() {
+    if (document.hidden || this.focusMode) return;
+    for (const [id, tile] of this.tiles) {
+      const p = this.participants.get(id);
+      if (!p) continue;
+      let level;
+      if (id === this.selfId) level = this.media.micOn ? this.media.level : 0;
+      else if (!p.micOn || this.peerStates.get(id) !== 'connected') level = 0;
+      else level = this.mesh?.audioLevel(id) ?? null;
+
+      let speaking;
+      let intensity;
+      if (level === null) {
+        // This browser can't measure it; go by what their browser reports.
+        tile.meter.reset();
+        speaking = Boolean(p.speaking && p.micOn);
+        intensity = speaking ? 0.6 : 0;
+      } else {
+        ({ speaking, intensity } = tile.meter.push(level));
+      }
+      if (speaking !== tile.speaking) {
+        tile.speaking = speaking;
+        tile.node.classList.toggle('speaking', speaking);
+      }
+      const rounded = Math.round(intensity * 20) / 20;
+      if (rounded !== tile.level) {
+        tile.level = rounded;
+        tile.node.style.setProperty('--level', String(rounded));
+      }
+    }
   }
 
   /** Size the tiles so they all fit the space, as large as possible at 16:9. */
@@ -445,10 +596,33 @@ export class StudyRoom {
       if (event.kind === 'video') this.refreshSelfVideo();
     } else if (event.type === 'speaking') {
       this.updateSelf({ speaking: event.speaking });
+    } else if (event.type === 'muted-speech') {
+      this.onMutedSpeech();
     } else if (event.type === 'state') {
       this.updateSelf({ micOn: this.media.micOn, camOn: this.media.camOn });
       this.renderControls();
     }
+  }
+
+  /** You started talking while muted: say so (but don't nag). */
+  onMutedSpeech() {
+    if (this.status === 'brb' || this.media.micOn) return;
+    const now = Date.now();
+    const inFocus = this.timer.phase === 'focus' && this.timer.running;
+    // During focus at most once per block (being muted is the point); otherwise every 45 s.
+    if (inFocus ? this.mutedHintPhase === this.timer.phaseId : now - this.lastMutedHint < 45_000) return;
+    this.lastMutedHint = now;
+    if (inFocus) this.mutedHintPhase = this.timer.phaseId;
+    bump($('#btn-mic'));
+    toast(t('room.mutedHint'), {
+      timeout: 6000,
+      action: {
+        label: t('room.unmute'),
+        onClick: () => {
+          if (!this.media.micOn) this.toggleMic();
+        },
+      },
+    });
   }
 
   renderControls() {
@@ -699,6 +873,8 @@ export class StudyRoom {
     for (const button of $$('#status-switch button')) on(button, 'click', () => this.setStatus(button.dataset.status));
     on($('#btn-focus-view'), 'click', () => this.toggleFocusMode());
     on($('#btn-leave'), 'click', () => this.onExit());
+    on($('#btn-netcheck'), 'click', () => this.openNetCheck());
+    on($('#sound-banner-btn'), 'click', () => this.enableSound());
     on($('#points-chip'), 'click', () => this.selectTab('progress'));
     for (const tab of $$('.tab')) on(tab, 'click', () => this.selectTab(tab.dataset.tab));
 
@@ -830,6 +1006,10 @@ export class StudyRoom {
     this.left = true;
     this.focus?.leave();
     clearInterval(this.clock);
+    clearInterval(this.levelTimer);
+    clearTimeout(this.iceTimer);
+    closeNetCheck();
+    $('#sound-banner').hidden = true;
     try {
       this.socket?.emit('leave');
     } catch {

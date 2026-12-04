@@ -11,6 +11,7 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Server } from 'socket.io';
+import { IceServers } from './ice.js';
 import {
   CELEBRATIONS,
   LIMITS,
@@ -24,28 +25,6 @@ import {
 
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TIMER_ACTIONS = ['start', 'pause', 'skip', 'reset'];
-
-/** STUN/TURN servers the browsers use to find a route to each other. */
-export function iceServersFromEnv(env = process.env) {
-  if (env.ICE_SERVERS_JSON) {
-    try {
-      const parsed = JSON.parse(env.ICE_SERVERS_JSON);
-      if (Array.isArray(parsed)) return parsed;
-    } catch {
-      console.warn('ICE_SERVERS_JSON is not valid JSON; using the default STUN server.');
-    }
-  }
-  const split = (value) => value.split(',').map((s) => s.trim()).filter(Boolean);
-  const servers = [{ urls: split(env.STUN_URLS || 'stun:stun.l.google.com:19302') }];
-  if (env.TURN_URLS) {
-    servers.push({
-      urls: split(env.TURN_URLS),
-      username: env.TURN_USERNAME || '',
-      credential: env.TURN_CREDENTIAL || '',
-    });
-  }
-  return servers;
-}
 
 function securityHeaders(_req, res, next) {
   res.set({
@@ -67,14 +46,19 @@ function securityHeaders(_req, res, next) {
   next();
 }
 
-export function createStudyroomServer({ env = process.env } = {}) {
+/**
+ * @param {object} [options]
+ * @param {Record<string, string|undefined>} [options.env] settings (defaults to process.env)
+ * @param {typeof fetch} [options.fetch] used to get TURN logins (tests pass a fake)
+ */
+export function createStudyroomServer({ env = process.env, fetch = globalThis.fetch } = {}) {
   const timeScale = Math.max(1, Number(env.TIME_SCALE) || 1); // tests speed time up
   const minuteMs = Math.round(60_000 / timeScale);
-  const config = {
-    iceServers: iceServersFromEnv(env),
-    minuteMs,
-    maxParticipants: MAX_PARTICIPANTS,
-  };
+  // Public settings. The STUN/TURN servers are only given to people who join
+  // a room, because TURN logins let anyone relay traffic on our account.
+  const config = { minuteMs, maxParticipants: MAX_PARTICIPANTS };
+  const ice = new IceServers(env, { fetch });
+  ice.refresh(); // fetch TURN logins now so the first person doesn't wait
 
   const app = express();
   app.disable('x-powered-by');
@@ -118,6 +102,7 @@ export function createStudyroomServer({ env = process.env } = {}) {
       timer: [12, 10_000],
       chat: [8, 10_000],
       celebrate: [10, 30_000],
+      ice: [6, 60_000],
     });
     /** @type {import('./rooms.js').Room | null} */
     let room = null;
@@ -141,6 +126,19 @@ export function createStudyroomServer({ env = process.env } = {}) {
       if (!limiter.allow('join')) return reply(ack, { ok: false, error: 'rate-limited' });
       const roomId = normalizeRoomId(payload?.room);
       if (!roomId) return reply(ack, { ok: false, error: 'bad-room' });
+      // The STUN/TURN servers are usually cached; getting them never fails.
+      ice
+        .forClient()
+        .then((network) => {
+          if (!socket.disconnected) enterRoom(roomId, payload, ack, network);
+        })
+        .catch((error) => {
+          console.error('Join failed:', error);
+          reply(ack, { ok: false, error: 'server-error' });
+        });
+    });
+
+    const enterRoom = (roomId, payload, ack, network) => {
       if (room) leave();
 
       const target = registry.getOrCreate(roomId);
@@ -171,8 +169,17 @@ export function createStudyroomServer({ env = process.env } = {}) {
         participants: room.list(),
         timer: room.timer.snapshot(Date.now()),
         chat: room.chat,
-        config,
+        config: { ...config, ...network },
       });
+    };
+
+    // Fresh TURN logins for long stays (they expire after a few hours).
+    socket.on('ice-servers', (_payload, ack) => {
+      if (!room || !limiter.allow('ice')) return reply(ack, { ok: false });
+      ice
+        .forClient()
+        .then((network) => reply(ack, { ok: true, ...network }))
+        .catch(() => reply(ack, { ok: false }));
     });
 
     socket.on('leave', (_payload, ack) => {
@@ -249,11 +256,11 @@ export function createStudyroomServer({ env = process.env } = {}) {
       io.close(() => resolve());
     });
 
-  return { app, httpServer, io, registry, config, close };
+  return { app, httpServer, io, registry, config, ice, close };
 }
 
-export async function startServer({ port = Number(process.env.PORT) || 3000, host, env } = {}) {
-  const server = createStudyroomServer({ env });
+export async function startServer({ port = Number(process.env.PORT) || 3000, host, env, fetch } = {}) {
+  const server = createStudyroomServer({ env, fetch });
   await new Promise((resolve) => server.httpServer.listen(port, host, resolve));
   return server;
 }
@@ -263,6 +270,7 @@ if (isMain) {
   const server = await startServer();
   const { port } = server.httpServer.address();
   console.log(`Studyroom is running at http://localhost:${port}`);
+  console.log(server.ice.describe());
   const shutdown = () => server.close().then(() => process.exit(0));
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

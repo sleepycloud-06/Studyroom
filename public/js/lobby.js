@@ -5,6 +5,7 @@ import { onLangChange, t } from './i18n.js';
 import { icon } from './icons.js';
 import { LocalMedia } from './media.js';
 import { mediaMessage } from './room.js';
+import { chime } from './sounds.js';
 import { loadProfile, saveProfile } from './store.js';
 import { $, el, setAvatar, showView } from './ui.js';
 
@@ -39,6 +40,8 @@ export function showLobby({ roomId, onJoin }) {
   const nameInput = $('#lobby-name');
   const camSelect = $('#lobby-camera-select');
   const micSelect = $('#lobby-mic-select');
+  const micHint = $('#lobby-mic-hint');
+  let heard = false; // has the mic picked up a voice yet?
 
   $('#lobby-room').textContent = roomId;
   document.title = `Studyroom · ${roomId}`;
@@ -66,6 +69,7 @@ export function showLobby({ roomId, onJoin }) {
     setAvatar($('#lobby-avatar'), nameInput.value.trim() || '?');
     setButton(micButton, media.micOn, 'mic', 'micOff', 'controls.micOn', 'controls.micOff');
     setButton(camButton, media.camOn, 'cam', 'camOff', 'controls.camOn', 'controls.camOff');
+    renderMicHint();
 
     const reasons = [media.errors.audio, media.errors.video].filter(Boolean);
     const worst = ERROR_PRIORITY.find((reason) => reasons.includes(reason));
@@ -74,6 +78,10 @@ export function showLobby({ roomId, onJoin }) {
     mediaError.hidden = !show;
     if (show) mediaError.textContent = mediaMessage(worst);
   };
+
+  function renderMicHint() {
+    micHint.textContent = t(media.micOn ? 'lobby.mic.on' : heard ? 'lobby.mic.heard' : 'lobby.mic.muted');
+  }
 
   const fillSelect = (select, devices, current, emptyKey) => {
     if (devices.length === 0) {
@@ -104,8 +112,16 @@ export function showLobby({ roomId, onJoin }) {
 
   const offMedia = media.onChange((event) => {
     if (handedOff || stopped) return;
-    if (event.type === 'level') level.style.width = `${Math.min(100, event.level * 600)}%`;
-    else if (event.type !== 'speaking') render();
+    if (event.type === 'level') {
+      // The meter works while muted, so you can test the mic before talking to anyone.
+      level.style.width = `${Math.min(100, event.raw * 600)}%`;
+      if (!heard && event.raw > 0.03) {
+        heard = true;
+        renderMicHint();
+      }
+    } else if (event.type !== 'speaking' && event.type !== 'muted-speech') {
+      render();
+    }
   });
 
   on(micButton, 'click', () => media.setMic(!media.micOn));
@@ -122,6 +138,7 @@ export function showLobby({ roomId, onJoin }) {
     saveDevices();
   });
   on(navigator.mediaDevices, 'devicechange', fillDevices);
+  on($('#lobby-speaker'), 'click', () => chime('reward'));
   on(nameInput, 'input', render);
 
   const join = async () => {

@@ -44,12 +44,57 @@ function waitFor(socket, event, predicate, timeoutMs = 3000) {
   });
 }
 
-test('config endpoint returns ICE servers and the time scale', async () => {
+test('config endpoint returns the time scale but no STUN/TURN servers', async () => {
   const res = await fetch(`${url}/api/config`);
   const config = await res.json();
   assert.equal(config.minuteMs, 100);
-  assert.ok(Array.isArray(config.iceServers));
+  assert.equal(config.iceServers, undefined, 'TURN logins are only for people in a room');
   assert.match(res.headers.get('content-security-policy'), /default-src 'self'/);
+});
+
+test('joining hands out STUN/TURN servers, and people in a room can ask for fresh ones', async () => {
+  const s = client();
+  const early = await new Promise((resolve) => s.emit('ice-servers', {}, resolve));
+  assert.equal(early.ok, false, 'not before joining');
+
+  const ack = await join(s, { room: 'ice-room', name: 'Ice' });
+  assert.ok(ack.config.iceServers.length > 0);
+  assert.equal(ack.config.iceTransportPolicy, 'all');
+  assert.equal(ack.config.iceRefreshMs, null, 'plain STUN never needs refreshing');
+
+  const fresh = await new Promise((resolve) => s.emit('ice-servers', {}, resolve));
+  assert.equal(fresh.ok, true);
+  assert.deepEqual(fresh.iceServers, ack.config.iceServers);
+});
+
+test('with Cloudflare TURN set up, people get its short-lived logins', async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls += 1;
+    return {
+      ok: true,
+      status: 201,
+      json: async () => ({ iceServers: [{ urls: ['turn:turn.cloudflare.com:3478?transport=udp'], username: 'cf-user', credential: 'cf-pass' }] }),
+    };
+  };
+  const turnServer = await startServer({
+    port: 0,
+    host: '127.0.0.1',
+    env: { CLOUDFLARE_TURN_KEY_ID: 'k', CLOUDFLARE_TURN_API_TOKEN: 't', TURN_TTL_SECONDS: '3600' },
+    fetch: fakeFetch,
+  });
+  const s = connect(`http://127.0.0.1:${turnServer.httpServer.address().port}`, { transports: ['websocket'], forceNew: true, reconnection: false });
+  try {
+    const ack = await join(s, { room: 'relay-room', name: 'R' });
+    const relay = ack.config.iceServers.find((server) => server.username === 'cf-user');
+    assert.ok(relay, 'TURN login included');
+    assert.ok(ack.config.iceRefreshMs > 0 && ack.config.iceRefreshMs <= 1800_000);
+    assert.equal(calls, 1, 'fetched once at startup, then cached');
+    assert.match(turnServer.ice.describe(), /Cloudflare/);
+  } finally {
+    s.disconnect();
+    await turnServer.close();
+  }
 });
 
 test('people in a room see each other, their changes, signals and chat', async () => {

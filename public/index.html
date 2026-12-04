@@ -74,7 +74,7 @@
             <button type="button" class="round-btn" id="lobby-mic"></button>
             <button type="button" class="round-btn" id="lobby-cam"></button>
           </div>
-          <div class="level-meter" aria-hidden="true"><span id="lobby-level"></span></div>
+          <div class="level-meter" data-i18n-title="lobby.micLevel"><span data-icon="mic"></span><span class="level-track"><span id="lobby-level"></span></span></div>
         </div>
 
         <p class="notice warn" id="lobby-media-error" role="alert" hidden></p>
@@ -95,7 +95,10 @@
           </label>
         </div>
 
-        <p class="hint" data-i18n="lobby.mutedHint">Your mic starts muted. That's study room manners.</p>
+        <div class="lobby-sound">
+          <p class="hint" id="lobby-mic-hint" aria-live="polite"></p>
+          <button type="button" class="btn ghost small" id="lobby-speaker"><span data-icon="volume"></span><span data-i18n="lobby.testSpeaker">Play a test sound</span></button>
+        </div>
         <p class="form-error" id="lobby-error" role="alert" hidden></p>
 
         <div class="lobby-actions">
@@ -116,6 +119,7 @@
         <span class="people-count" id="people-count"></span>
       </div>
       <div class="topbar-right">
+        <button type="button" class="icon-btn" id="btn-netcheck" data-i18n-title="room.netCheck"><span data-icon="wifi"></span></button>
         <button type="button" class="chip clickable" id="points-chip" data-i18n-title="points.title">⭐ <b id="points-balance">0</b></button>
         <span class="chip" id="streak-chip" data-i18n-title="stats.streakUnit">🔥 <b id="streak-count">0</b></span>
         <button type="button" class="btn ghost small lang-toggle" data-lang-toggle></button>
@@ -123,6 +127,10 @@
     </header>
 
     <div class="banner" id="connection-banner" role="status" hidden></div>
+    <div class="banner sound-banner" id="sound-banner" role="alert" hidden>
+      <span data-i18n="room.soundBlocked">Your browser blocked sound from the room.</span>
+      <button type="button" class="btn primary small" id="sound-banner-btn"><span data-icon="volume"></span><span data-i18n="room.turnOnSound">Turn on sound</span></button>
+    </div>
 
     <div class="room-body">
       <section class="stage" id="stage">
@@ -295,16 +303,36 @@
     <p class="hint" data-i18n="reward.hint">Claim to keep earning. New focus time counts after you claim.</p>
   </div>
 
+  <!-- Connection check -->
+  <dialog class="dialog" id="net-dialog" aria-labelledby="net-title">
+    <form method="dialog" class="dialog-body">
+      <h2 id="net-title" data-i18n="net.title">Connection check</h2>
+      <p class="hint" data-i18n="net.intro"></p>
+      <h3 data-i18n="net.yourNetwork">Your network</h3>
+      <ul class="net-list" id="net-local"></ul>
+      <h3 data-i18n="net.people">People in the room</h3>
+      <ul class="net-list" id="net-peers"></ul>
+      <div class="net-advice" id="net-advice" role="status" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost small" id="net-copy" data-i18n="net.copy">Copy results</button>
+        <button type="button" class="btn small" id="net-again" data-i18n="net.again">Test again</button>
+        <button type="submit" class="btn primary small" data-i18n="common.close">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <div class="toasts" id="toasts" aria-live="polite"></div>
 
   <template id="tile-template">
     <div class="tile">
-      <video autoplay playsinline></video>
+      <video autoplay playsinline muted></video>
+      <audio autoplay></audio>
       <div class="tile-off"><div class="avatar"></div></div>
       <div class="tile-brb"><span aria-hidden="true">🚶</span><span class="tile-brb-text"></span></div>
       <span class="tile-status"></span>
       <div class="tile-notice"></div>
       <div class="tile-footer">
+        <span class="tile-voice" aria-hidden="true"><i></i><i></i><i></i></span>
         <span class="tile-mic"></span>
         <span class="tile-name"></span>
       </div>

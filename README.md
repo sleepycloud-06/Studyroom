@@ -8,9 +8,12 @@
 
 **自习室**
 - 创建房间，或通过房间号 / 邀请链接加入（例如 `quiet-fox-42`）
-- 进入前预览摄像头和麦克风，可以选择设备
+- 进入前预览摄像头和麦克风，可以选择设备；静音时也能测试麦克风（说话时音量条会动），还能播放测试声音检查扬声器
 - 视频网格，随时开关摄像头和麦克风；进房间时麦克风默认静音
-- 说话时视频边框会亮起
+- 谁在说话，谁的视频边框就会发光，光圈随音量跳动，名字旁边出现音量条（摄像头关着时头像也会亮）
+- 静音状态下开口说话，会提醒你"你现在是静音状态"
+- 浏览器拦截声音时，顶部会出现"打开声音"按钮
+- **连接检查**（右上角的 📶 按钮）：检查你的网络能否用 STUN/TURN，以及和每个人是直接连接、通过中继连接还是连不上；连不上的人视频上会显示"连不上 · 为什么？"
 - 文字聊天（未读消息提示）
 - 每个房间最多 8 人
 
@@ -61,19 +64,43 @@ npm start
 
 其他支持 Node.js 和 WebSocket 的平台（Railway、Fly.io、自己的服务器等）也可以，运行 `npm start` 即可，端口读取 `PORT` 环境变量。
 
-### 视频连不上？（TURN 服务器）
+### 视频连不上？（TURN 中继服务器）
 
-视频和声音是浏览器之间直接传输的，不经过服务器。有些网络（比如部分校园网、公司网络）会挡住这种直连，这时需要一个 TURN 中继服务器。可以用 [Metered](https://www.metered.ca/stun-turn)、[Twilio](https://www.twilio.com/docs/stun-turn) 等服务，然后设置环境变量：
+视频和声音是浏览器之间直接传输的，不经过服务器。同一个 Wi-Fi 下的设备基本都能连上，但不同网络之间（尤其是跨国、校园网、公司网、手机流量）经常会被挡住。这时需要一个 **TURN 中继服务器**帮忙转发，没有它的话，大家能进同一个房间、能打字聊天，但互相看不到也听不到。
 
-| 变量 | 说明 |
+房间右上角的 📶 **连接检查**会告诉你现在的情况：你的网络能不能用中继，以及和每个人是直接连接、通过中继连接还是连不上。
+
+**推荐：Cloudflare Realtime TURN**（每月前 1000 GB 流量免费，一个小自习室够用很久）
+
+1. 登录 [Cloudflare 控制台](https://dash.cloudflare.com)（没有账号就先免费注册）
+2. 在左侧菜单的 **Realtime** 里找到 **TURN Server**，点 **Create** 新建一个（菜单名称以 Cloudflare 当前界面为准）
+3. 创建后会显示 **Turn Token ID** 和 **API Token**。API Token 可能只显示一次，先复制保存好
+4. 在 Render 打开你的服务 → **Environment**，添加两个变量：
+   - `CLOUDFLARE_TURN_KEY_ID`：填 Turn Token ID
+   - `CLOUDFLARE_TURN_API_TOKEN`：填 API Token
+5. 保存后 Render 会重新部署。日志里出现 `Video relay (TURN): Cloudflare Realtime TURN` 就说明配置好了（没配置时会显示 `not set up`）
+6. 大家刷新页面重新进入房间，打开连接检查，看到"中继服务器可用（TURN）"就可以了
+
+API Token 只留在服务器上。服务器用它生成几个小时后自动失效的临时凭据，只发给进了房间的人，并在过期前自动更新。
+
+**其他方式**（按下表设置环境变量，同时只用一种）
+
+| 方式 | 变量 |
 | --- | --- |
-| `TURN_URLS` | TURN 地址，多个用逗号分隔，例如 `turn:turn.example.com:3478,turns:turn.example.com:443` |
-| `TURN_USERNAME` | TURN 用户名 |
-| `TURN_CREDENTIAL` | TURN 密码 |
-| `STUN_URLS` | STUN 地址（默认 `stun:stun.l.google.com:19302`） |
-| `ICE_SERVERS_JSON` | 直接提供完整的 `iceServers` JSON（会覆盖上面几项） |
+| [Metered](https://www.metered.ca/stun-turn)（有免费额度，但比 Cloudflare 少很多） | `METERED_DOMAIN`（例如 `yourapp.metered.live`）、`METERED_API_KEY` |
+| 自己搭 [coturn](https://github.com/coturn/coturn)，开启 `use-auth-secret` | `TURN_URLS`、`TURN_SECRET`（和 coturn 的 `static-auth-secret` 相同） |
+| 任何有固定用户名和密码的 TURN 服务 | `TURN_URLS`、`TURN_USERNAME`、`TURN_CREDENTIAL` |
+| 直接提供完整的 `iceServers` JSON | `ICE_SERVERS_JSON`（会覆盖其他所有设置） |
 
-注意：这些 TURN 凭据会发给每个访问者的浏览器，请使用服务商提供的、可以公开给客户端的凭据。
+`TURN_URLS` 可以写多个地址，用逗号分隔，例如 `turn:turn.example.com:3478,turns:turn.example.com:443`。固定用户名密码的方式会把这组密码发给每个进房间的人，所以更推荐会自动过期的方式（Cloudflare 或 `TURN_SECRET`）。
+
+| 其他相关变量 | 说明 |
+| --- | --- |
+| `STUN_URLS` | STUN 地址，逗号分隔。默认 `stun:stun.cloudflare.com:3478,stun:stun.l.google.com:19302` |
+| `TURN_TTL_SECONDS` | 临时凭据的有效期（秒），默认 21600（6 小时），最长 172800（48 小时） |
+| `ICE_TRANSPORT_POLICY` | 设为 `relay` 时，所有视频都强制走中继。用来测试 TURN 是否真的能用，测完记得删掉 |
+
+**如果有人在中国大陆**：Google 的 STUN 在大陆用不了（所以默认还加了 Cloudflare 的 STUN），境外的 TURN 服务也可能很慢或者连不上，Render 的网址在大陆访问也可能不稳定。如果连接检查显示中继服务器连不上，可以考虑在香港、新加坡或日本的云服务器上自己搭 coturn（用 `TURN_URLS` + `TURN_SECRET`），并提供 `turns:…:443` 地址，这样不容易被防火墙挡住。
 
 ### 其他环境变量
 
@@ -86,7 +113,8 @@ npm start
 
 ```bash
 npm test          # 计时器、积分规则、房间号和服务器的单元测试
-npm run test:e2e  # 两个带虚拟摄像头的浏览器进入同一房间的端到端测试
+npm run test:e2e  # 端到端测试：带虚拟摄像头和"会说话"的虚拟麦克风的浏览器进入同一房间，
+                  # 检查画面、声音是否真的传到对方、说话光圈、连接检查，以及没有中继时的提示
 ```
 
 端到端测试需要 Playwright：`npm i -D playwright && npx playwright install chromium`。
@@ -96,6 +124,7 @@ npm run test:e2e  # 两个带虚拟摄像头的浏览器进入同一房间的端
 ```
 server/
   index.js      Express + Socket.IO：网页、信令中转、房间同步
+  ice.js        STUN/TURN 服务器和临时凭据（Cloudflare、Metered、coturn 等）
   rooms.js      房间状态、输入校验、频率限制
   timer.js      共享番茄钟（纯逻辑，便于测试）
 public/
@@ -107,6 +136,8 @@ public/
     lobby.js    进入前的摄像头/麦克风预览
     room.js     自习室：视频、计时器、聊天、控制栏
     rtc.js      浏览器之间的视频连接（WebRTC）
+    netcheck.js 连接检查窗口
+    voice.js    根据音量判断谁在说话（控制说话光圈）
     media.js    自己的摄像头和麦克风
     focus.js    专注计时、标签页提醒、进度面板
     points.js   积分规则（纯函数）
@@ -131,10 +162,12 @@ test/
 
 Studyroom is a small web app for studying together on camera.
 
-- **Rooms**: create one or join by code or invite link; camera/mic preview and device picker; everyone joins muted; speaking indicator; chat; up to 8 people.
+- **Rooms**: create one or join by code or invite link; camera/mic preview and device picker, a mic test that works while muted and a speaker test; everyone joins muted, with a hint if you talk while muted; the frame of whoever is talking glows with their voice; a connection check (📶) that shows whether STUN/TURN work and how you're connected to each person; chat; up to 8 people.
 - **Focus tools**: shared Pomodoro timer with configurable lengths, automatic muting when focus starts, a "working on" line under your video, a task list (the room sees 🎉 when you finish one), statuses (Focusing / On break / Be right back), background sounds generated in the browser (white, pink, brown noise, rain, waves), a private tab-switch reminder, daily stats and streaks, break ideas, and a distraction-free view.
 - **Points**: 1 ⭐ per focused minute, +5 ⭐ for finishing a whole block (at least 80% counted), +20 ⭐ for reaching your daily goal. After each block you claim your points; new focus time only counts once you have claimed, so an empty seat can't keep earning. Points are stored in the browser for now and are meant to be spent in a raising game later.
 
-Run it with `npm install && npm start`, then open http://localhost:3000. Camera access needs HTTPS (or localhost), so deploy it, for example on Render with the included `render.yaml`, to use it with friends. If video can't connect on some networks, set the `TURN_*` variables described above.
+Run it with `npm install && npm start`, then open http://localhost:3000. Camera access needs HTTPS (or localhost), so deploy it, for example on Render with the included `render.yaml`, to use it with friends.
+
+**Video between different networks needs a TURN relay.** Devices on the same Wi-Fi connect directly, but many networks (other countries, schools, offices, mobile data) block direct connections, and then people see each other in the room but get no video or sound. The easiest fix is Cloudflare Realtime TURN (1,000 GB free per month): in the Cloudflare dashboard, create a TURN key under Realtime → TURN Server, then set `CLOUDFLARE_TURN_KEY_ID` and `CLOUDFLARE_TURN_API_TOKEN` on your host. The server turns these into short-lived credentials for people in a room and never sends the API token to browsers. Metered (`METERED_DOMAIN`, `METERED_API_KEY`), your own coturn (`TURN_URLS` + `TURN_SECRET`), a fixed login (`TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL`) or a raw `ICE_SERVERS_JSON` also work; see the tables above. The server log says which relay is active at startup.
 
 Icons are adapted from [Lucide](https://lucide.dev) (ISC license).
