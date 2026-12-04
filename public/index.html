@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Studyroom</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/styles.css">
+  <script src="/socket.io/socket.io.js" defer></script>
+  <script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <noscript><p class="noscript">Studyroom needs JavaScript to run.</p></noscript>
+
+  <!-- ============================== HOME ============================== -->
+  <div id="view-home" class="view home" hidden>
+    <header class="home-top">
+      <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">📚</span> Studyroom</a>
+      <button type="button" class="btn ghost small lang-toggle" data-lang-toggle></button>
+    </header>
+
+    <main class="home-main">
+      <section class="home-hero">
+        <h1 data-i18n="home.title">Study together, quietly.</h1>
+        <p class="lead" data-i18n="home.subtitle"></p>
+
+        <form id="home-form" class="card home-card" novalidate>
+          <label class="field">
+            <span data-i18n="common.yourName">Your name</span>
+            <input id="home-name" maxlength="32" autocomplete="nickname" data-i18n-placeholder="common.namePlaceholder">
+          </label>
+          <button type="submit" class="btn primary block" id="home-create" data-i18n="home.create">Create a new room</button>
+          <div class="divider"><span data-i18n="home.or">or join a room</span></div>
+          <div class="row">
+            <input id="home-code" autocomplete="off" spellcheck="false" data-i18n-placeholder="home.codePlaceholder" aria-label="Room code" data-i18n-title="home.codeLabel">
+            <button type="button" class="btn" id="home-join" data-i18n="home.join">Join</button>
+          </div>
+          <p class="form-error" id="home-error" role="alert" hidden></p>
+        </form>
+
+        <div id="home-progress" class="home-progress" hidden>
+          <span class="chip">⭐ <b id="home-balance">0</b> <span data-i18n="points.unit">points</span></span>
+          <span class="chip">🔥 <b id="home-streak">0</b> <span data-i18n="stats.streakUnit">day streak</span></span>
+        </div>
+      </section>
+
+      <section class="home-features" aria-label="Features">
+        <div class="feature"><span class="feature-icon">🎥</span><h3 data-i18n="home.f1.title"></h3><p data-i18n="home.f1.body"></p></div>
+        <div class="feature"><span class="feature-icon">🍅</span><h3 data-i18n="home.f2.title"></h3><p data-i18n="home.f2.body"></p></div>
+        <div class="feature"><span class="feature-icon">🌧️</span><h3 data-i18n="home.f3.title"></h3><p data-i18n="home.f3.body"></p></div>
+        <div class="feature"><span class="feature-icon">⭐</span><h3 data-i18n="home.f4.title"></h3><p data-i18n="home.f4.body"></p></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ============================== LOBBY ============================= -->
+  <div id="view-lobby" class="view lobby" hidden>
+    <header class="home-top">
+      <a class="brand" href="/" data-nav><span class="brand-mark" aria-hidden="true">📚</span> Studyroom</a>
+      <button type="button" class="btn ghost small lang-toggle" data-lang-toggle></button>
+    </header>
+    <main class="lobby-main">
+      <div class="card lobby-card">
+        <h2><span data-i18n="lobby.title">Get ready to join</span> <span class="room-pill" id="lobby-room"></span></h2>
+
+        <div class="preview">
+          <video id="lobby-video" autoplay playsinline muted></video>
+          <div class="preview-off" id="lobby-off">
+            <div class="avatar big" id="lobby-avatar"></div>
+            <p id="lobby-off-text" data-i18n="lobby.cameraOff">Camera is off</p>
+          </div>
+          <div class="preview-controls">
+            <button type="button" class="round-btn" id="lobby-mic"></button>
+            <button type="button" class="round-btn" id="lobby-cam"></button>
+          </div>
+          <div class="level-meter" aria-hidden="true"><span id="lobby-level"></span></div>
+        </div>
+
+        <p class="notice warn" id="lobby-media-error" role="alert" hidden></p>
+
+        <label class="field">
+          <span data-i18n="common.yourName">Your name</span>
+          <input id="lobby-name" maxlength="32" autocomplete="nickname" data-i18n-placeholder="common.namePlaceholder">
+        </label>
+
+        <div class="device-row">
+          <label class="field">
+            <span data-i18n="lobby.camera">Camera</span>
+            <select id="lobby-camera-select"></select>
+          </label>
+          <label class="field">
+            <span data-i18n="lobby.microphone">Microphone</span>
+            <select id="lobby-mic-select"></select>
+          </label>
+        </div>
+
+        <p class="hint" data-i18n="lobby.mutedHint">Your mic starts muted. That's study room manners.</p>
+        <p class="form-error" id="lobby-error" role="alert" hidden></p>
+
+        <div class="lobby-actions">
+          <a href="/" class="btn ghost" data-nav data-i18n="common.back">Back</a>
+          <button type="button" class="btn primary" id="lobby-join" data-i18n="lobby.join">Join room</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ============================== ROOM ============================== -->
+  <div id="view-room" class="view room" hidden>
+    <header class="topbar">
+      <a class="brand" href="/" id="room-brand"><span class="brand-mark" aria-hidden="true">📚</span><span class="brand-text">Studyroom</span></a>
+      <div class="room-code">
+        <span class="room-pill" id="room-code"></span>
+        <button type="button" class="btn ghost small" id="copy-link"><span data-icon="link"></span><span data-i18n="room.copyLink">Copy invite link</span></button>
+        <span class="people-count" id="people-count"></span>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="chip clickable" id="points-chip" data-i18n-title="points.title">⭐ <b id="points-balance">0</b></button>
+        <span class="chip" id="streak-chip" data-i18n-title="stats.streakUnit">🔥 <b id="streak-count">0</b></span>
+        <button type="button" class="btn ghost small lang-toggle" data-lang-toggle></button>
+      </div>
+    </header>
+
+    <div class="banner" id="connection-banner" role="status" hidden></div>
+
+    <div class="room-body">
+      <section class="stage" id="stage">
+        <!-- Shared timer -->
+        <div class="timer-bar" id="timer-bar" data-phase="idle">
+          <div class="timer-info">
+            <span class="phase-label" id="timer-phase"></span>
+            <span class="timer-clock" id="timer-clock">25:00</span>
+            <span class="timer-meta" id="timer-meta"></span>
+          </div>
+          <div class="timer-controls">
+            <button type="button" class="btn primary small" id="timer-toggle"></button>
+            <button type="button" class="icon-btn" id="timer-skip" data-i18n-title="timer.skip"><span data-icon="skip"></span></button>
+            <button type="button" class="icon-btn" id="timer-reset" data-i18n-title="timer.reset"><span data-icon="reset"></span></button>
+            <button type="button" class="icon-btn" id="timer-settings-btn" data-i18n-title="timer.settings" aria-expanded="false" aria-controls="timer-settings"><span data-icon="sliders"></span></button>
+          </div>
+          <div class="timer-progress" aria-hidden="true"><span id="timer-progress"></span></div>
+          <div class="break-tip" id="break-tip" hidden>
+            <span id="break-tip-text"></span>
+            <button type="button" class="link small" id="break-tip-next" data-i18n="breakTips.another">Another idea</button>
+          </div>
+
+          <form class="popover timer-settings" id="timer-settings" hidden>
+            <h3 data-i18n="timer.settingsTitle">Timer settings (for everyone)</h3>
+            <div class="settings-grid">
+              <label class="field"><span data-i18n="timer.focusMin">Focus (min)</span><input type="number" id="set-focus" min="1" max="180" required></label>
+              <label class="field"><span data-i18n="timer.shortBreakMin">Short break (min)</span><input type="number" id="set-short" min="1" max="60" required></label>
+              <label class="field"><span data-i18n="timer.longBreakMin">Long break (min)</span><input type="number" id="set-long" min="1" max="90" required></label>
+              <label class="field"><span data-i18n="timer.longEvery">Long break every</span><input type="number" id="set-every" min="2" max="12" required></label>
+            </div>
+            <label class="check"><input type="checkbox" id="set-automute"> <span data-i18n="timer.autoMute">Mute everyone's mic when focus starts</span></label>
+            <label class="check"><input type="checkbox" id="set-autostart"> <span data-i18n="timer.autoStart">Start the next block automatically</span></label>
+            <div class="popover-actions">
+              <button type="button" class="btn ghost small" id="timer-settings-cancel" data-i18n="common.cancel">Cancel</button>
+              <button type="submit" class="btn primary small" data-i18n="common.save">Save</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- Video grid -->
+        <div class="grid" id="grid" aria-label="Participants"></div>
+
+        <!-- Distraction-free view -->
+        <div class="focus-view" id="focus-view" hidden>
+          <span class="phase-label" id="fv-phase"></span>
+          <div class="fv-clock" id="fv-clock">25:00</div>
+          <p class="fv-goal" id="fv-goal"></p>
+          <p class="fv-task" id="fv-task"></p>
+          <p class="hint" id="fv-note"></p>
+        </div>
+      </section>
+
+      <aside class="sidebar" id="sidebar">
+        <div class="tabs" role="tablist">
+          <button type="button" role="tab" class="tab active" data-tab="focus" aria-selected="true" data-i18n="tabs.focus">Focus</button>
+          <button type="button" role="tab" class="tab" data-tab="chat" aria-selected="false"><span data-i18n="tabs.chat">Chat</span> <span class="badge" id="chat-badge" hidden></span></button>
+          <button type="button" role="tab" class="tab" data-tab="progress" aria-selected="false" data-i18n="tabs.progress">Progress</button>
+        </div>
+
+        <!-- Focus tab -->
+        <div class="tab-panel" data-panel="focus" role="tabpanel">
+          <section class="panel-section">
+            <h3 data-i18n="goal.title">What are you working on?</h3>
+            <input id="goal-input" maxlength="80" data-i18n-placeholder="goal.placeholder">
+            <p class="hint" data-i18n="goal.hint">Shown under your video so others know what you're up to.</p>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="tasks.title">Tasks</h3>
+            <form id="task-form" class="row">
+              <input id="task-input" maxlength="120" data-i18n-placeholder="tasks.placeholder" aria-label="New task">
+              <button type="submit" class="btn small" data-i18n-title="tasks.add"><span data-icon="plus"></span></button>
+            </form>
+            <ul class="task-list" id="task-list"></ul>
+            <p class="empty" id="task-empty" data-i18n="tasks.empty">No tasks yet. Break your work into small steps.</p>
+            <button type="button" class="link small" id="task-clear" hidden data-i18n="tasks.clearDone">Clear finished tasks</button>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="sound.title">Background sound</h3>
+            <div class="chips" id="sound-chips" role="radiogroup"></div>
+            <label class="volume"><span data-icon="volume"></span><input type="range" id="sound-volume" min="0" max="100" data-i18n-title="sound.volume"></label>
+            <p class="hint" data-i18n="sound.hint">Only you can hear this.</p>
+          </section>
+        </div>
+
+        <!-- Chat tab -->
+        <div class="tab-panel chat-panel" data-panel="chat" role="tabpanel" hidden>
+          <ol class="chat-list" id="chat-list"></ol>
+          <form class="chat-form" id="chat-form">
+            <input id="chat-input" maxlength="500" autocomplete="off" data-i18n-placeholder="chat.placeholder" aria-label="Message">
+            <button type="submit" class="btn primary small" data-i18n="chat.send">Send</button>
+          </form>
+        </div>
+
+        <!-- Progress tab -->
+        <div class="tab-panel" data-panel="progress" role="tabpanel" hidden>
+          <section class="panel-section points-card">
+            <div class="points-big">⭐ <b id="progress-balance">0</b> <span data-i18n="points.unit">points</span></div>
+            <p class="session-line" id="progress-session"></p>
+            <p class="hint" data-i18n="points.gameTeaser">Points will be used in a raising game. Coming later.</p>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="stats.today">Today</h3>
+            <div class="stat-grid">
+              <div class="stat"><b id="stat-focus">0</b><span data-i18n="stats.focusMinutes">focus minutes</span></div>
+              <div class="stat"><b id="stat-blocks">0</b><span data-i18n="stats.blocks">full focus blocks</span></div>
+              <div class="stat"><b id="stat-streak">0</b><span data-i18n="stats.streakUnit">day streak</span></div>
+              <div class="stat"><b id="stat-away">0</b><span data-i18n="stats.tabAways">tab switches</span></div>
+            </div>
+            <div class="goal-progress">
+              <div class="goal-row">
+                <span data-i18n="stats.dailyGoal">Daily goal</span>
+                <select id="daily-goal-select" aria-label="Daily goal"></select>
+              </div>
+              <div class="bar"><span id="daily-goal-bar"></span></div>
+              <p class="hint" id="daily-goal-text"></p>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="points.howTitle">How to earn ⭐</h3>
+            <ul class="rules" id="points-rules"></ul>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="points.historyTitle">Recent points</h3>
+            <ul class="ledger" id="ledger"></ul>
+            <p class="empty" id="ledger-empty" data-i18n="points.historyEmpty">Nothing yet. Finish a focus block to earn your first points.</p>
+          </section>
+
+          <section class="panel-section">
+            <h3 data-i18n="prefs.title">Settings</h3>
+            <label class="check"><input type="checkbox" id="pref-tab-nudge"> <span data-i18n="prefs.tabNudge">Remind me when I switch tabs during focus</span></label>
+            <label class="check"><input type="checkbox" id="pref-share-tasks"> <span data-i18n="prefs.shareTasks">Tell the room when I finish a task</span></label>
+            <button type="button" class="btn small" id="enable-notifications" data-i18n="prefs.notifications">Turn on browser notifications</button>
+            <p class="hint" data-i18n="prefs.localOnly">Points, stats and tasks are saved in this browser only.</p>
+          </section>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="controlbar">
+      <div class="controls-left">
+        <span class="session-chip" id="session-chip" hidden></span>
+      </div>
+      <div class="controls-center">
+        <button type="button" class="round-btn" id="btn-mic"></button>
+        <button type="button" class="round-btn" id="btn-cam"></button>
+        <div class="status-switch" id="status-switch" role="radiogroup" aria-label="Status">
+          <button type="button" data-status="focusing" role="radio"><span aria-hidden="true">🎯</span> <span data-i18n="status.focusing">Focusing</span></button>
+          <button type="button" data-status="break" role="radio"><span aria-hidden="true">☕</span> <span data-i18n="status.break">On break</span></button>
+          <button type="button" data-status="brb" role="radio"><span aria-hidden="true">🚶</span> <span data-i18n="status.brb">Be right back</span></button>
+        </div>
+        <button type="button" class="round-btn" id="btn-focus-view" aria-pressed="false" data-i18n-title="focusView.toggle"><span data-icon="focus"></span></button>
+      </div>
+      <div class="controls-right">
+        <button type="button" class="btn danger" id="btn-leave"><span data-icon="leave"></span><span data-i18n="room.leave">Leave</span></button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Points reward, shown after each focus block -->
+  <div class="reward-card" id="reward-card" role="dialog" aria-labelledby="reward-title" hidden>
+    <div class="reward-emoji" aria-hidden="true">🍅</div>
+    <h3 id="reward-title" data-i18n="reward.title">Your points are ready!</h3>
+    <ul class="reward-items" id="reward-items"></ul>
+    <button type="button" class="btn primary block" id="reward-claim"></button>
+    <p class="hint" data-i18n="reward.hint">Claim to keep earning. New focus time counts after you claim.</p>
+  </div>
+
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <template id="tile-template">
+    <div class="tile">
+      <video autoplay playsinline></video>
+      <div class="tile-off"><div class="avatar"></div></div>
+      <div class="tile-brb"><span aria-hidden="true">🚶</span><span class="tile-brb-text"></span></div>
+      <span class="tile-status"></span>
+      <div class="tile-notice"></div>
+      <div class="tile-footer">
+        <span class="tile-mic"></span>
+        <span class="tile-name"></span>
+      </div>
+      <div class="tile-goal"></div>
+    </div>
+  </template>
+</body>
+</html>
