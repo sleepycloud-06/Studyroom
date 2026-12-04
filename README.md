@@ -38,7 +38,7 @@
 
 ## 本地运行
 
-需要 [Node.js](https://nodejs.org) 20 或更高版本。
+需要 [Node.js](https://nodejs.org) 22 或更高版本（选 LTS 版即可）。
 
 ```bash
 npm install
